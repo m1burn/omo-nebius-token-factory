@@ -55,7 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tar ca-certific
 RUN pwsh -NoProfile -Command "Set-PSRepository -Name PSGallery -InstallationPolicy Trusted; Install-Module PSScriptAnalyzer -Scope AllUsers -Force; Install-Module Pester -Scope AllUsers -Force"
 
 # Install npm packages
-RUN npm install -g bun opencode-ai @colbymchenry/codegraph @agentmemory/agentmemory @huggingface/transformers playwright-core @playwright/mcp @warp-dot-dev/opencode-warp eslint typescript-eslint eslint-plugin-sonarjs jscpd knip markdownlint-cli2 && \
+RUN npm install -g bun opencode-ai @colbymchenry/codegraph @agentmemory/agentmemory @huggingface/transformers @playwright/mcp @warp-dot-dev/opencode-warp eslint typescript-eslint eslint-plugin-sonarjs jscpd knip markdownlint-cli2 && \
     npm cache clean --force
 
 ENV WARP_CLI_AGENT_PROTOCOL_VERSION=1
@@ -112,10 +112,11 @@ RUN mkdir -p /usr/local/lib/node_modules/@huggingface/transformers/.cache && \
 # Install chromium with dependencies for Playwright
 WORKDIR /usr/local/lib/node_modules/@playwright/mcp
 RUN npx --no-install playwright-core install-deps chromium && \
-    npx --no-install playwright-core install chromium && \
+    npx --no-install playwright-core install --no-shell chromium && \
     CHROME_PATH=$(find /ms-playwright -maxdepth 3 -path '*/chrome-linux*/chrome' -print -quit) && \
     [ -f "$CHROME_PATH" ] || { echo "Chromium not found"; exit 1; } && \
-    mkdir -p /opt/google/chrome && ln -sf "$CHROME_PATH" /opt/google/chrome/chrome
+    mkdir -p /opt/google/chrome && ln -sf "$CHROME_PATH" /opt/google/chrome/chrome && \
+    rm -rf /var/lib/apt/lists/*
 
 # Bind-mounted /data/snapshots and /home/omo/project are host-owned, so git's
 # CVE-2022-24765 safe-directory check must permit them.
