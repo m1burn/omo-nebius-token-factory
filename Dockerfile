@@ -28,7 +28,10 @@ RUN case "$TARGETARCH" in \
     chmod +x /tmp/mm && \
     MAMBA_ROOT_PREFIX=/tmp/mr /tmp/mm create -y -p /opt/git -c conda-forge git && \
     rm -rf /tmp/mm /tmp/mr
+
+# Make the conda git the default `git`
 ENV PATH="/opt/git/bin:${PATH}"
+RUN printf 'export PATH="/opt/git/bin:\044PATH"\n' > /etc/profile.d/00-git-path.sh
 
 # Install Azure CLI and Python packages
 ENV AZURE_CORE_COLLECT_TELEMETRY=false
