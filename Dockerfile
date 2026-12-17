@@ -1,4 +1,4 @@
-FROM node:24.16.0-bookworm-slim
+FROM node:26.15.0-trixie-slim
 ARG TARGETARCH
 
 # Host user mapping: bind mounts keep their host uid/gid on Linux and
@@ -11,27 +11,13 @@ ARG HOST_GID
 # aborts the build instead of being masked
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update && apt-get install -y --no-install-recommends tmux diffutils curl unzip xz-utils ca-certificates python3 python3-pip gosu inotify-tools jq procps shellcheck && \
+RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' > /etc/apt/sources.list.d/trixie-backports.sources && \
+    apt-get update && apt-get install -y --no-install-recommends tmux diffutils curl unzip xz-utils ca-certificates python3 python3-pip gosu inotify-tools jq procps shellcheck && \
+    apt-get install -y --no-install-recommends -t trixie-backports git && \
     rm -rf /var/lib/apt/lists/*
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh 
-
-# Install Git >=2.48 from conda-forge so `git worktree add
-# --relative-paths` works; Debian's git is older.
-RUN case "$TARGETARCH" in \
-      arm64) mmarch=linux-aarch64 ;; \
-      amd64) mmarch=linux-64 ;; \
-      *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-    esac && \
-    curl -fsSL "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-${mmarch}" -o /tmp/mm && \
-    chmod +x /tmp/mm && \
-    MAMBA_ROOT_PREFIX=/tmp/mr /tmp/mm create -y -p /opt/git -c conda-forge git && \
-    rm -rf /tmp/mm /tmp/mr
-
-# Make the conda git the default `git`
-ENV PATH="/opt/git/bin:${PATH}"
-RUN printf 'export PATH="/opt/git/bin:\044PATH"\n' > /etc/profile.d/00-git-path.sh
 
 # Install Azure CLI and Python packages
 ENV AZURE_CORE_COLLECT_TELEMETRY=false
@@ -40,7 +26,7 @@ RUN pip3 install --no-cache-dir --break-system-packages azure-cli==2.87.0 ruff y
 
 # Install PowerShell
 ENV POWERSHELL_TELEMETRY_OPTOUT=1
-RUN apt-get update && apt-get install -y --no-install-recommends tar ca-certificates libssl3 libicu72 && \
+RUN apt-get update && apt-get install -y --no-install-recommends tar ca-certificates libssl3t64 libicu76 && \
     case "$TARGETARCH" in \
       amd64) psarch=x64 ;; \
       arm64) psarch=arm64 ;; \
