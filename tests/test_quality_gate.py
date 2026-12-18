@@ -3,7 +3,7 @@
 Pytest port of the former ``test-quality-tools.sh`` (phases T0-T7).
 Run from the repository root:
 
-    pytest tests/test-quality-gate.py
+    pytest tests/
 
 An absent external tool is a SKIP, never a FAIL, matching the runner's own
 contract; the suite exits non-zero only when a check FAILs. Scratch dirs come
@@ -210,10 +210,73 @@ def test_t1_hadolint_flags_bad_dockerfile():
     assert rc != EXIT_CLEAN and count_matches(HADOLINT_FINDING, out) >= MIN_FINDINGS
 
 
+def test_t1_hadolint_style_fails_only_under_strict(tmp_path):
+    require("hadolint")
+    # .hadolint.yaml reclassifies DL3006 to style (discovered from cwd);
+    # style sits below the default info threshold, so only QC_STRICT fails.
+    (tmp_path / ".hadolint.yaml").write_text("override:\n  style:\n    - DL3006\n")
+    (tmp_path / "Dockerfile").write_text("FROM ubuntu\n")
+
+    def docker_row(**kwargs):
+        _, out, err = run_split(
+            [sys.executable, str(RUNNER), "--dir", str(tmp_path),
+             "--tool", "docker", "--json"],
+            **kwargs,
+        )
+        row = next(t for t in json.loads(out)["tools"] if t["tool"] == "docker")
+        return row, err
+
+    row, _ = docker_row(cwd=tmp_path)
+    assert row["status"] == "PASS", row
+    row, err = docker_row(cwd=tmp_path, env={**os.environ, "QC_STRICT": "1"})
+    assert row["status"] == "FAIL" and "DL3006" in err, row
+
+
 def test_t1_ruff_flags_bad_py():
     require("ruff")
     rc, out = run(["ruff", "check", "--select", RUFF_RULES, str(FIXTURES / "bad.py")])
     assert rc != EXIT_CLEAN and count_matches(RUFF_FINDING, out) >= MIN_FINDINGS
+
+
+def _py_group(scan, **kwargs):
+    """Run the runner's py group over scan; return (row, log)."""
+    _, out, err = run_split(
+        [sys.executable, str(RUNNER), "--dir", str(scan),
+         "--tool", "py", "--json"],
+        **kwargs,
+    )
+    row = next(t for t in json.loads(out)["tools"] if t["tool"] == "py")
+    return row, err
+
+
+def test_t1_ruff_repo_config_wins(tmp_path):
+    require("ruff")
+    # repo selects E501 only: the long line is flagged, the unused import
+    # (F401, in the gate's fallback RULES) is not
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ruff]\nlint.select = ['E501']\n"
+    )
+    (tmp_path / "a.py").write_text("import os\nx = 1  # " + "long" * 40 + "\n")
+    row, err = _py_group(tmp_path)
+    assert row["status"] == "FAIL" and row["findings"] >= MIN_FINDINGS, row
+    assert "E501" in err, "repo-selected E501 not reported (config ignored?)"
+    assert "F401" not in err, "F401 reported despite repo selecting only E501"
+
+
+def test_t1_ruff_rules_fallback_without_config(tmp_path):
+    require("ruff")
+    (tmp_path / "a.py").write_text("import os\n")
+    row, err = _py_group(tmp_path)
+    assert row["status"] == "FAIL" and "F401" in err, row
+
+
+def test_t1_ruff_format_checked_only_under_strict(tmp_path):
+    require("ruff")
+    (tmp_path / "a.py").write_text("def  f( x ):return x\n")  # RULES-clean, ill-formatted
+    row, err = _py_group(tmp_path)
+    assert row["status"] == "PASS", row
+    row, err = _py_group(tmp_path, env={**os.environ, "QC_STRICT": "1"})
+    assert row["status"] == "FAIL" and "would be reformatted" in err, row
 
 
 def test_t1_eslint_flags_bad_ts(tmp_path):
@@ -247,6 +310,41 @@ def test_t1_tflint_flags_bad_tf():
     rc, out = run(["tflint", "--chdir", str(FIXTURES), "--format", "compact"])
     assert rc == EXIT_MISUSE and TFLINT_FINDING.search(out), (
         f"rc={rc} (expected 2=issues-found with finding lines)"
+    )
+
+
+def test_t1_tflint_strict_flags_bad_tf():
+    require("tflint")
+    # the gate's QC_STRICT argv: findings unchanged, flag accepted
+    rc, out = run(
+        ["tflint", "--chdir", str(FIXTURES), "--format", "compact",
+         "--minimum-failure-severity", "notice"]
+    )
+    assert rc == EXIT_MISUSE and TFLINT_FINDING.search(out), (
+        f"rc={rc} (strict flag rejected by tflint?)"
+    )
+
+
+def test_t1_tf_fmt_check_lists_unformatted(tmp_path):
+    require("terraform")
+    (tmp_path / "main.tf").write_text("locals {\n  x=1\n}\n")
+
+    def tf_err():
+        _, out, err = run_split(
+            [sys.executable, str(RUNNER), "--dir", str(tmp_path),
+             "--tool", "tf", "--json"],
+        )
+        return next(t for t in json.loads(out)["tools"] if t["tool"] == "tf"), err
+
+    row, err = tf_err()
+    assert row["status"] == "FAIL", row
+    assert re.search(r"^  main\.tf$", err, re.MULTILINE), (
+        "fmt -check did not list the unformatted file"
+    )
+    (tmp_path / "main.tf").write_text("locals {\n  x = 1\n}\n")  # canonical form
+    row, err = tf_err()
+    assert not re.search(r"^  main\.tf$", err, re.MULTILINE), (
+        "fmt -check listed a canonically formatted file"
     )
 
 
@@ -338,6 +436,20 @@ def test_t2_clean_dir_exits_zero(tmp_path):
     )
 
 
+def test_t2_dup_empty_scan_fails_loudly(tmp_path):
+    require("jscpd")
+    (tmp_path / "tiny-a.ts").write_text("const a = 1;\n")
+    (tmp_path / "tiny-b.ts").write_text("const b = 2;\n")
+    rc, out, err = run_split(
+        [sys.executable, str(RUNNER), "--all", "--tool", "dup", "--json"],
+        cwd=tmp_path,
+    )
+    assert rc == EXIT_FINDINGS, f"empty dup scan exited {rc} (silent PASS?)\n{err}"
+    row = next(t for t in json.loads(out)["tools"] if t["tool"] == "dup")
+    assert row["status"] == "FAIL" and row["findings"] >= MIN_FINDINGS, row
+    assert "analyzed no files" in err, "expected jscpd's analyzed-no-files error"
+
+
 # --------------------------------------------- T3 --changed honors git --
 def _git(root, *args):
     return run(["git", "-C", str(root), *args])
@@ -368,6 +480,120 @@ def test_t3_changed_honors_git(tmp_path):
     )
     assert changed == EXPECTED_CHANGED_FILES, f"expected 2 changed files, got {changed}"
     assert "kept.sh" not in err, "committed-unchanged kept.sh appears in findings log"
+
+
+def test_t3_changed_includes_branch_work_vs_main(tmp_path):
+    require("git")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "qa@quality-smoke.local")
+    _git(tmp_path, "config", "user.name", "quality-smoke")
+    _git(tmp_path, "branch", "-M", "main")
+    (tmp_path / "kept.sh").write_text(_shell_file("hello"))
+    _git(tmp_path, "add", "kept.sh")
+    _git(tmp_path, "commit", "-qm", "init")
+    _git(tmp_path, "checkout", "-qb", "feature")
+    (tmp_path / "onbranch.sh").write_text(_shell_file("branch"))
+    _git(tmp_path, "add", "onbranch.sh")
+    _git(tmp_path, "commit", "-qm", "branch work")
+
+    rc, out, err = run_split(
+        [sys.executable, str(RUNNER), "--changed", "--json"], cwd=tmp_path
+    )
+    assert rc != EXIT_MISUSE, "runner exit=2 (misuse / not a git repo)"
+    payload = json.loads(out)
+    changed = sum(
+        t["files"]
+        for t in payload["tools"]
+        if t["tool"] not in ("secrets", "dup", "deadcode")
+    )
+    assert changed == 1, f"branch commit missing from --changed scope\n{err}"
+    assert "kept.sh" not in err, "unchanged kept.sh appears in findings log"
+
+
+def test_t3_changed_from_subdir_scopes_and_keeps_tracked(tmp_path):
+    require("git")
+    require("shellcheck")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "qa@quality-smoke.local")
+    _git(tmp_path, "config", "user.name", "quality-smoke")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "mod.sh").write_text(_shell_file("world"))
+    (tmp_path / "elsewhere.sh").write_text(_shell_file("far"))
+    _git(tmp_path, "add", "sub/mod.sh", "elsewhere.sh")
+    _git(tmp_path, "commit", "-qm", "init")
+    (sub / "mod.sh").write_text(_shell_file("world-modified"))
+    (tmp_path / "elsewhere.sh").write_text(_shell_file("far-modified"))
+
+    rc, out, err = run_split(
+        [sys.executable, str(RUNNER), "--changed", "--json"], cwd=sub
+    )
+    assert rc != EXIT_MISUSE, "runner exit=2 (misuse / not a git repo)"
+    payload = json.loads(out)
+    sh = next(t for t in payload["tools"] if t["tool"] == "sh")
+    assert sh["files"] == 1, (
+        f"subdir run lost the modified tracked file (sh saw {sh['files']})\n{err}"
+    )
+    assert "elsewhere.sh" not in err, "out-of-scope elsewhere.sh leaked into the run"
+
+
+# ------------------------------------------- T3 secrets scope fix --
+def test_t3_changed_secrets_scopes_to_changed_files(tmp_path):
+    require("git")
+    require("gitleaks")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "qa@quality-smoke.local")
+    _git(tmp_path, "config", "user.name", "quality-smoke")
+    shutil.copy(FIXTURES / "bad.ps1", tmp_path / "old-secret.ps1")  # committed leak
+    _git(tmp_path, "add", "old-secret.ps1")
+    _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "note.txt").write_text("hi\n")  # the only change
+
+    def secrets_row():
+        _, out, _ = run_split(
+            [sys.executable, str(RUNNER), "--changed", "--tool", "secrets", "--json"],
+            cwd=tmp_path,
+        )
+        return next(t for t in json.loads(out)["tools"] if t["tool"] == "secrets")
+
+    row = secrets_row()  # out of scope: the committed leak stays unseen
+    assert row["status"] == "PASS", row
+    shutil.copy(FIXTURES / "bad.ps1", tmp_path / "new-secret.ps1")  # in the change
+    row = secrets_row()
+    assert row["status"] == "FAIL" and row["findings"] >= MIN_FINDINGS, row
+
+
+# --------------------- T3 secrets repo .gitleaks.toml in changed mode --
+_GITLEAKS_RULES = """\
+title = "qa custom rules"
+
+[[rules]]
+id = "qa-demo-marker"
+description = "demo marker secret"
+regex = 'DEMOSECRET[0-9]+'
+"""
+
+
+def test_t3_changed_secrets_loads_repo_gitleaks_config(tmp_path):
+    require("git")
+    require("gitleaks")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "qa@quality-smoke.local")
+    _git(tmp_path, "config", "user.name", "quality-smoke")
+    (tmp_path / ".gitleaks.toml").write_text(_GITLEAKS_RULES)
+    (tmp_path / "committed.txt").write_text("clean\n")
+    _git(tmp_path, "add", ".gitleaks.toml", "committed.txt")
+    _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "marker.txt").write_text('x = "DEMOSECRET123"\n')  # the only change
+
+    rc, out, err = run_split(
+        [sys.executable, str(RUNNER), "--changed", "--tool", "secrets"],
+        cwd=tmp_path,
+    )
+    assert "[FAIL] secrets" in out, (
+        f"custom-rule leak in a changed file went unseen (rc={rc})\n{out}{err}"
+    )
+    assert "qa-demo-marker" in out, "finding not attributed to the repo config rule"
 
 
 # -------------------------------------------- T4 eslint config sonarjs --

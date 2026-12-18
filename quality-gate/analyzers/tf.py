@@ -38,22 +38,25 @@ class TfAnalyzer(Analyzer):
         detail = []
         for d in dirs:
             ad = os.path.join(ctx.scan_root, d)
-            findings += self._tflint(ad, len(gf), detail)
+            findings += self._tflint(ad, len(gf), detail, ctx.strict)
             findings += self._trivy(ad, len(gf), detail)
+            findings += self._fmt(ad, detail)
             findings += self._validate(ad, d, detail)
         return AnalyzerResult.emit(
             1 if findings else 0, len(gf), findings, detail
         )
 
     @staticmethod
-    def _tflint(ad, files, detail):
+    def _tflint(ad, files, detail, strict):
         if shutil.which("tflint") is None:
             print("[SKIP] tflint (not installed)", file=sys.stderr)
             return 0
+        argv = ["tflint", "--chdir", ad]
+        if strict:
+            # notices are tflint's lowest bar; only plugin rulesets emit them
+            argv += ["--minimum-failure-severity", "notice"]
         # tflint: rc 2 = issues found; rc 1 (or >2) = error occurred
-        rc, out = run_tool(
-            ["tflint", "--chdir", ad], tool="tflint", ok_rc=(0, 2), files=files
-        )
+        rc, out = run_tool(argv, tool="tflint", ok_rc=(0, 2), files=files)
         if rc == 0:
             return 0
         counted = count_matches(out, TFLINT_FINDING) or 1
@@ -73,6 +76,22 @@ class TfAnalyzer(Analyzer):
         if rc == 0:
             return 0
         counted = count_matches(out, TRIVY_FINDING) or 1
+        detail.extend(out)
+        return counted
+
+    @staticmethod
+    def _fmt(ad, detail):
+        if shutil.which("terraform") is None:
+            print("[SKIP] terraform (not installed)", file=sys.stderr)
+            return 0
+        # canonical formatting needs no init, unlike validate; rc 3 lists
+        # the unformatted files one per line.
+        rc, out = run_tool(
+            ["terraform", f"-chdir={ad}", "fmt", "-check"], tool="terraform"
+        )
+        if rc == 0:
+            return 0
+        counted = sum(1 for line in out if line.strip()) or 1
         detail.extend(out)
         return counted
 

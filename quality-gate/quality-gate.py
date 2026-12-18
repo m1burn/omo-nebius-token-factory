@@ -56,9 +56,12 @@ def parse_args(argv):
             " class in quality-gate/analyzers/<group>.py implementing the shared"
             " interface; an absent tool binary is a SKIP.\n"
             "\n"
-            "environment: QC_STRICT=1 selects shellcheck -S style (default"
-            " -S warning) and eslint --max-warnings=0; QC_DOTNET=0 skips"
-            " the cs (dotnet) group.\n"
+            "environment: QC_STRICT=1 escalates shellcheck (-S style),"
+            " eslint (--max-warnings=0), hadolint (--failure-threshold"
+            " style), tflint (--minimum-failure-severity notice) and ruff"
+            " (format --check); a repo's own eslint/ruff config wins over"
+            " the gate's fallback rules; QC_DOTNET=0 skips the cs (dotnet)"
+            " group.\n"
             "\n"
             "exit codes: 0 = no failures, 1 = at least one group FAIL,"
             " 2 = misuse / not a git repo."
@@ -67,7 +70,8 @@ def parse_args(argv):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
         "--changed", action="store_const", dest="mode", const="changed",
-        help="scan files changed vs HEAD plus untracked files (git CWD) [default]",
+        help="scan files changed vs main/master (merge-base) plus working-"
+        "tree changes and untracked files (git CWD) [default]",
     )
     modes.add_argument(
         "--all", action="store_const", dest="mode", const="all",

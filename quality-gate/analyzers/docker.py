@@ -27,8 +27,11 @@ class DockerAnalyzer(Analyzer):
             return AnalyzerResult.skipped(len(gf), "not installed")
         if not gf:
             return AnalyzerResult.skipped(0, "no matching files")
+        # threshold pinned so a hadolint default change cannot silently
+        # shift the gate; QC_STRICT drops it to the lowest bar (style).
+        threshold = "style" if ctx.strict else "info"
         rc, out = run_tool_batched(
-            ["hadolint"], self.abs_paths(gf, ctx),
+            ["hadolint", "--failure-threshold", threshold], self.abs_paths(gf, ctx),
             tool="hadolint", ok_rc=(0, 1), files=len(gf),
         )
         return AnalyzerResult.emit(rc, len(gf), count_matches(out, FINDING), out)

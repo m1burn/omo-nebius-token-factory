@@ -24,12 +24,16 @@ class DupAnalyzer(Analyzer):
         # jscpd gets the raw root, so the vendor excludes must be forwarded
         # as ignore globs (file-discovery filtering does not apply to it).
         ignores = ",".join(f"**/{ex}/**" for ex in vendor_excludes())
-        # jscpd rc semantics are undocumented; any nonzero rc with zero
-        # clones still counts as a finding below.
+        # jscpd exits 0 by default, findings or none; --fail-on-empty makes
+        # an analyzed-no-files scan (everything below --min-tokens, or the
+        # filters eating the tree) exit 1 so it FAILs instead of silently
+        # passing. Any nonzero rc with zero counted clones is still a
+        # finding below.
         rc, out = run_tool(
             [
                 "jscpd", ctx.scan_root, "--min-tokens", "50",
                 "--reporters", "consoleFull", "--ignore", ignores,
+                "--fail-on-empty",
             ],
             tool="jscpd",
         )
